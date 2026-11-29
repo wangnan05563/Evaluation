@@ -124,7 +124,7 @@
       '  box-shadow:0 0 0 9999px rgba(0,0,0,.35);transition:opacity .15s;}' +
       '.guide-glow{position:absolute;border-radius:10px;box-shadow:0 0 0 4px #2563EB,0 6px 24px rgba(0,0,0,.4);' +
       '  z-index:3001;transition:all .2s ease;background:rgba(37,99,235,.10);pointer-events:none;}' +
-      '.guide-card{position:fixed;z-index:3002;box-sizing:border-box;width:min(340px,calc(100vw - 24px));max-width:340px;min-width:240px;background:#fff;color:#1e293b;' +
+      '.guide-card{position:fixed;z-index:3002;box-sizing:border-box;width:min(340px,calc(100vw - 24px));max-width:340px;min-width:min(240px,calc(100vw - 24px));background:#fff;color:#1e293b;' +
       '  border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.28);padding:16px 18px;font-size:13px;' +
       '  line-height:1.7;font-family:inherit;}' +
       '.guide-card h4{margin:0 0 6px;font-size:15px;color:#0f172a;}' +

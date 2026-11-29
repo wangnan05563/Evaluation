@@ -266,9 +266,11 @@ def _verify_manifest(out_dir, theme, expected):
     if manifest.get("brand", {}).get("brand") != expected_brand:
         errors.append("manifest 品牌主色不一致")
     for name in expected:
+        path = out_dir / name
         got = manifest.get("assets", {}).get(name, {}).get("sha256")
-        if got != _sha256(out_dir / name):
-            errors.append(f"{name} 哈希不一致")
+        want = _sha256(path) if path.is_file() else None
+        if got != want:
+            errors.append(f"{name} 缺失或哈希不一致")
     return errors, manifest
 
 
@@ -280,7 +282,10 @@ def _verify_brand_color(out_dir, theme):
     if not brand_rgb:
         return errors
     for name in (INSTALLER_HEADER_BMP, INSTALLER_SIDEBAR_BMP):
-        with Image.open(out_dir / name).convert("RGB") as img:
+        path = out_dir / name
+        if not path.is_file():
+            continue  # 缺失已由 _verify_image 记录，避免二次打开抛 FileNotFoundError
+        with Image.open(path).convert("RGB") as img:
             colors = img.getcolors(maxcolors=1 << 24) or []
             if not any(rgb == brand_rgb and count > 0 for count, rgb in colors):
                 errors.append(f"{name} 未出现品牌主色 {expected_brand}")

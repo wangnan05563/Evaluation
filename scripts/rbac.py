@@ -494,8 +494,10 @@ class RbacStore:
             row = con.execute(SQL_USER_BY_ID, (user_id,)).fetchone()
             if not row:
                 raise RbacError("USER_NOT_FOUND", "用户不存在", 404)
-            self._assert_last_admin(con, row, role, status)
+            # 先校验字段与生成 UPDATE 参数，再判断唯一管理员：
+            # 非法 role/status 应优先返回 INVALID_ROLE/INVALID_STATUS，而不是 LAST_ADMIN。
             sets, args = self._user_update_fields(row, role, status, display_name)
+            self._assert_last_admin(con, row, role, status)
             sets.append("updated_at=?")
             args.append(_iso(_now()))
             con.execute("UPDATE users SET " + ",".join(sets) + " WHERE id=?", (*args, user_id))

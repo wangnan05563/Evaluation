@@ -115,6 +115,23 @@ def test_prompt_guard(server, report):
     }
 
 
+def test_outdir_download_guard(server, report):
+    """下载参数只接受 OUTDIR 下的 .xlsx 基名；绝对路径/目录穿越/异后缀必须拒绝。"""
+    root = Path(server.OUTDIR)
+    root.mkdir(parents=True, exist_ok=True)
+    good = root / "ok.xlsx"
+    good.write_bytes(b"xlsx")
+    outside = root.parent / "outside.xlsx"
+    outside.write_bytes(b"secret")
+    assert server._safe_outdir_file("ok.xlsx") == good.resolve()
+    for bad in ("../outside.xlsx", r"..\outside.xlsx", str(outside), "sub/ok.xlsx",
+                r"sub\ok.xlsx", "ok.txt", ""):
+        assert server._safe_outdir_file(bad) is None, bad
+    report["download_traversal_guard"] = {"pass": True, "allowed": "ok.xlsx",
+                                          "rejected": ["../outside.xlsx", "absolute", "subdir", "non-xlsx", "empty"]}
+    return server
+
+
 def test_ai_default(server, report):
     default = server.DEFAULT_CONFIG["llm"]
     assert default["enabled"] is False
@@ -141,6 +158,7 @@ def main(out_path=""):
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
         server = test_key_at_rest(tmp, report)
+        test_outdir_download_guard(server, report)
     test_prompt_guard(server, report)
     test_ai_default(server, report)
     test_rbac_scope(report)
@@ -150,6 +168,7 @@ def main(out_path=""):
     report["diag_redaction"] = {"pass": True, "evidence": "tests/diag_acceptance.py / T06208"}
     report["overall_pass"] = bool(
         report["key_at_rest"]["pass"] and report["prompt_injection_guard"]["pass"]
+        and report["download_traversal_guard"]["pass"]
         and report["ai_default_no_upload"]["pass"] and report["plaintext_secret_scan"]["pass"]
         and report["diag_redaction"]["pass"])
     text = json.dumps(report, ensure_ascii=False, indent=1)

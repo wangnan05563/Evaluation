@@ -119,6 +119,18 @@ OUTDIR.mkdir(parents=True, exist_ok=True)
 AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 SHARE_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def _safe_outdir_file(raw):
+    """把下载参数收敛为 OUTDIR 下的 .xlsx 基名；非法或越界返回 None。"""
+    name = Path(raw).name
+    if name != raw or "/" in raw or "\\" in raw or not name.lower().endswith(".xlsx"):
+        return None
+    root = OUTDIR.resolve()
+    f = (root / name).resolve()
+    if root not in f.parents or not f.is_file():
+        return None
+    return f
+
 # ---------------- 生成进度上报（T00927） ----------------
 # /api/generate 是同步接口且耗时集中在引擎填充 + Excel 公式重算，前端拿不到中间态。
 # 做法：前端给每次生成带一个 job id，服务端按真实阶段写入内存进度表，
@@ -3176,13 +3188,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _outdir_download(self, u):
         q = parse_qs(u.query)
-        s = (q.get("s") or [""])[0]
-        f = OUTDIR / s
-        if not f.exists():
+        raw = (q.get("s") or [""])[0]
+        f = _safe_outdir_file(raw)
+        if f is None:
             self._json(404, {"ok": False, **_m(CODE_FILE_MISSING, ERR_FILE_NOT_FOUND)})
             return
         self._send_attachment(f.read_bytes(),
-                              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", s)
+                              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f.name)
 
     def _get_file_routes(self, u):
         if u.path.startswith(STATIC_PREFIX):
@@ -3878,7 +3890,7 @@ class Handler(BaseHTTPRequestHandler):
         return None, {"job": job, "items": items, "q_check": q_check, "q_trace": q_trace,
                       "method": method, "cx_mode": cx_mode, "req_title": req_title, "sid": sid}
 
-    def _generate_validation_error(self, payload, path):
+    def _generate_validation_error(self, payload, path, job=None):
         try:
             V.check_generate(payload)
         except V.VErr as e:
@@ -3890,6 +3902,12 @@ class Handler(BaseHTTPRequestHandler):
                 body["msgArgs"] = e.vargs
             self._json(400, body)
             return True
+        except Exception as e:
+            # 校验器出现非预期异常时也要落失败态，避免前端进度条永久停在 15%。
+            if job is not None:
+                _gen_progress_set(job, 100, "生成失败", done=True, error=str(e))
+            SLOG.error("api", "validate_internal", path=path, err=str(e))
+            raise
         return None
 
     def _render_workbook(self, payload, items, job, out, method, cx_mode):
@@ -3932,7 +3950,7 @@ class Handler(BaseHTTPRequestHandler):
         sid = ctx["sid"]
         out = OUTDIR / sid
         _gen_progress_set(job, 15, "正在生成成品表（填充母版明细）…")
-        err = self._generate_validation_error(payload, path)
+        err = self._generate_validation_error(payload, path, job)
         if err:
             return err
         summary, recalc_info = self._render_workbook(payload, items, job, out, method, cx_mode)

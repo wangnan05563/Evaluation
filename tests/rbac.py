@@ -113,6 +113,9 @@ def _role_checks(store, admin, evaluator, viewer, view_login, eval_login):
           and expect_error("停用账号登录被 401", lambda: store.login("eval1", "EvalPass123"), "LOGIN_FAILED", 401))
     expect_error("唯一管理员不可停用", lambda: store.update_user(admin["user"], admin["user"]["id"],
                                                                  status="disabled"), "LAST_ADMIN", 409)
+    expect_error("唯一管理员非法角色优先报 INVALID_ROLE",
+                 lambda: store.update_user(admin["user"], admin["user"]["id"], role="bogus"),
+                 "INVALID_ROLE")
 
     check("登出后会话失效", store.logout(admin["token"], ip="127.0.0.1")
           and store.session(admin["token"]) is None)

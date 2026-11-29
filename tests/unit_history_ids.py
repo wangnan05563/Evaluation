@@ -127,6 +127,15 @@ def main():
         mg = hl3.migrate_legacy()
         ok(mg["migrated"] == 2, "回滚后可手动重新迁移", mg)
         ok(hl3.validate_ids()["ok"], "重迁后映射校验通过")
+
+        # 重复 (desc,system) 时按 key 配对不能因先消费候选而漏配
+        dup_a = [dict(item("重复项"), stable_id="F-DUP-A"),
+                 dict(item("重复项"), stable_id="F-DUP-B")]
+        dup_b = [dict(item("重复项"), stable_id="F-DUP-A"),
+                 dict(item("重复项"))]
+        a_left, b_left, pairs = h._diff_pairs(dup_a, dup_b)
+        ok(not a_left and not b_left and len(pairs) == 2,
+           "重复键全部配对", {"a_left": list(a_left), "b_left": list(b_left), "pairs": pairs})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"==== 稳定ID单测 ==== 通过 {PASS} / 失败 {FAIL}")

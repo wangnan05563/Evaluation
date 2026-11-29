@@ -822,9 +822,9 @@ function providerLabel(k,fallback){
 function renderProviderOptions(){
   const sel=$("#providerSel");
   if(!sel)return;
-  const cur=sel.value;
+  const cur=sel.value || (typeof llmCfg!=="undefined" && llmCfg.provider) || "";
   sel.innerHTML=Object.entries(providers).map(([k,v])=>`<option value="${k}">${providerLabel(k,v.label)}</option>`).join("");
-  if(cur&&sel.querySelector(`option[value="${cur}"]`))sel.value=cur;
+  if(cur && Array.from(sel.options).some(o=>o.value===cur))sel.value=cur;
 }
 function renderConfigFields(){
   renderProviderOptions();

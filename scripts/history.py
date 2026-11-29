@@ -582,8 +582,10 @@ class HistStore:
             if not k[0] and not k[1]:
                 k = (SEQ_MARK_FMT % it.get("seq", j), "")
             bucket = a_by_key.get(k) or []
-            if bucket:
-                self._take_pair(a_left, b_left, pairs, j, bucket.pop(0))
+            while bucket:
+                candidate = bucket.pop(0)
+                if self._take_pair(a_left, b_left, pairs, j, candidate):
+                    break
 
     def _diff_pairs(self, a_items, b_items):
         a_left, b_left = set(range(len(a_items))), set(range(len(b_items)))

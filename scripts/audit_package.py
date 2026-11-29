@@ -617,7 +617,8 @@ def _page_stats(doc, classification):
     return watermark_pages, footer_pages
 
 
-def _inspect(pdf_path, ctx, pages, elapsed_ms, links, render_meta, detail_rows, budget_ms=30000):
+def _inspect(pdf_path, ctx, pages, elapsed_ms, links, render_meta1, render_meta2,
+             detail_rows, budget_ms=30000):
     import fitz
     doc = fitz.open(pdf_path)
     text = "\n".join(p.get_text("text") for p in doc)
@@ -637,8 +638,8 @@ def _inspect(pdf_path, ctx, pages, elapsed_ms, links, render_meta, detail_rows, 
         "engine": "chromium-printToPDF + PyMuPDF links",
         "pdf": str(pdf_path), "pages": doc.page_count, "size_bytes": os.path.getsize(pdf_path),
         "elapsed_ms": elapsed_ms, "budget_ms": budget_ms, "budget_ok": budget_ok,
-        "render_ms_pass1": render_meta.get("render_ms"),
-        "render_ms_pass2": render_meta.get("render_ms"), "detail_rows": detail_rows,
+        "render_ms_pass1": render_meta1.get("render_ms"),
+        "render_ms_pass2": render_meta2.get("render_ms"), "detail_rows": detail_rows,
         "trace_rows": len(ctx["trace_rows"]), "trace_links": len(links_now),
         "parts_present": parts_present, "toc_ok": toc_ok, "toc_rows": toc_rows,
         "watermark_pages": watermark_pages, "footer_page_number_pages": footer_pages,
@@ -674,7 +675,7 @@ def generate(payload, out_dir, filename=None, budget_ms=30000):
     final = out_dir / (stem + ".pdf")
     html1 = build_html(ctx)
     html_path.write_text(html1, encoding="utf-8")
-    _render(html_path, pass1, 9337)
+    meta1 = _render(html_path, pass1, 9337)
     import fitz
     doc = fitz.open(pass1)
     pages = _find_part_pages(doc)
@@ -692,7 +693,8 @@ def generate(payload, out_dir, filename=None, budget_ms=30000):
             tmp.unlink()
         except OSError:
             pass
-    result = _inspect(final, ctx, pages, int((time.time() - t0) * 1000), links, meta2, detail_rows, budget_ms)
+    result = _inspect(final, ctx, pages, int((time.time() - t0) * 1000), links,
+                      meta1, meta2, detail_rows, budget_ms)
     result["html"] = str(html_path)
     result["download_name"] = final.name
     result["version_hash"] = ctx["version_hash"]
