@@ -100,6 +100,8 @@ docs/test-reports/phase3-20261122/visual-current/
 # help_test/ 是本地帮助页截图/侦察草稿；正式证据在 docs/test-reports/ 下。
 /help_test/
 /t06175_source.patch
+# 根目录 t<工单号>_result.md 是执行回执；正式验收材料保留在 docs/test-reports/。
+/t[0-9]*_result.md
 tests/phase3/_diag_*.mjs
 tests/phase3/_debug_*.mjs
 tests/phase3/proto_10k_*.mjs
