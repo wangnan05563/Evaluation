@@ -25,7 +25,7 @@
 - **估算历史与版本对比**：估算历史持久化、重开复用，两次估算可逐项 diff（新增/删除/变更高亮）
 - **用户故事导出**：结果页按 INVEST 模板从已确认功能点生成用户故事（含验收标准与规模），导出 MD/CSV，或一键推送到 GitHub Issues（需自备 Personal Access Token 与 `owner/repo`，单次上限 50 条，失败逐条回传可重试）
 - **母版管理**：配置中心可上传新成品母版并登记口径说明，生成时按所选母版出表
-- **多语言与主题**：界面中/英双语切换（893 组文案 key 全量对齐）；浅色 / 深色 / 高对比三套主题，品牌主色可自定义
+- **多语言与主题**：界面中/英双语切换（1446 组文案 key 全量对齐）；浅色 / 深色 / 高对比三套主题，品牌主色可自定义
 - **可访问性**：全链路键盘可完成主流程，语义化 role/aria，焦点环与对比度按 WCAG 口径校验
 - **项目库与参数持久化**：PERT 项目、估算项、费率、母版模板、识别规则统一落库 SQLite，支持多项目管理与在线编辑
 - **桌面应用**：Electron 壳 + PyInstaller sidecar，安装即用；前端图标库本地内联，离线/内网环境正常渲染；关窗前自动检测仍在运行的估算任务并二次确认
@@ -291,7 +291,7 @@ set "NO_PAUSE=1" && scripts\一键发布.bat -SkipBuild -DryRun
 │   ├── publish-release.py     # GitHub Release 发布器（零依赖 REST）
 │   └── make_badges.py         # README 本地徽章生成（离线可用，替代外链图床）
 ├── data/
-│   ├── i18n/                  # 界面文案字典 zh-CN.json / en-US.json（893 key 对齐，入库）
+│   ├── i18n/                  # 界面文案字典 zh-CN.json / en-US.json（1446 key 对齐，入库）
 │   ├── testdocs/              # 回归夹具 t00928_req.docx（S3~S9 依赖，入库）
 │   ├── config.json            # 运行配置（LLM 预设、上下文目录、主题）——本地产物，已忽略
 │   └── pert.db / estimation.db# 项目库与估算历史——本地产物，已忽略
@@ -317,11 +317,11 @@ set "NO_PAUSE=1" && scripts\一键发布.bat -SkipBuild -DryRun
 ## 测试
 
 ```bash
-npm test                  # 全量 18 套件
+npm test                  # 全量 20 套件
 npm test -- --only=S3,S4  # 只跑指定套件
 ```
 
-编排器（`tests/run.mjs`）跑 S1–S18 共 18 个套件，默认全部纳入（S6 的偶发卡死已在 T01079 根因修复，夹具改绝对路径后转为 default-on；S17 需真实桌面会话、S18 需已构建免安装产物，不满足时 SKIP 而非 FAIL）：
+编排器（`tests/run.mjs`）跑 S1–S20 共 20 个套件，默认全部纳入（S6 的偶发卡死已在 T01079 根因修复，夹具改绝对路径后转为 default-on；S17 需真实桌面会话、S18 需已构建免安装产物，不满足时 SKIP 而非 FAIL）：
 
 | 套件 | 内容 |
 |---|---|
@@ -333,8 +333,10 @@ npm test -- --only=S3,S4  # 只跑指定套件
 | S15 / S16 | UI 冒烟：配置中心「窗口行为」卡片、费率/规则降级态提示 |
 | S17 | Electron 实机烟测：真起壳 + 真点原生弹框（UIA/BM_CLICK），覆盖关闭决策、记住选择与双语文案 8 个场景 |
 | S18 | 免安装产物冒烟（`release/win-unpacked`）：静态核对 extraResources/asar 落位，再在成品上跑关闭决策与退出耗时门；产物没构建就 31 条逐项 SKIP |
+| S19 | 内置 GitHub 更新源单测：默认地址/覆盖/停用/Release 解析的离线用例（T05688） |
+| S20 | 一键发布前置检查离线回归：静态守卫 + 临时沙箱实跑 bat/ps1，发布器换 stub 隔断真实 GitHub |
 
-辅助校验：`python tests/i18n_check.py`（双语 key 对齐、JSON 重复键检测、服务端 msgKey 覆盖）、`python tests/refactor_guard.py <基线.json> [--save]`（重构前后对本地引擎 8092 端口的 API 响应做归一化快照逐字节对拍，需先起服务）、`python scripts/generate_xlsx.py --verify`（金标准）。**18/18 全绿为交付线**（无桌面环境允许 S17 记 SKIP、未构建产物允许 S18 记 SKIP）。
+辅助校验：`python tests/i18n_check.py`（双语 key 对齐、JSON 重复键检测、服务端 msgKey 覆盖）、`python tests/refactor_guard.py <基线.json> [--save]`（重构前后对本地引擎 8092 端口的 API 响应做归一化快照逐字节对拍，需先起服务）、`python scripts/generate_xlsx.py --verify`（金标准）。**20/20 全绿为交付线**（无桌面环境允许 S17 记 SKIP、未构建产物允许 S18 记 SKIP）。
 
 ### 测试临时目录
 
@@ -383,15 +385,15 @@ Get-ChildItem $env:TEMP -Directory -Filter 'we_*' | Remove-Item -Recurse -Force 
 
 文档总索引与保留范围见 [docs/README.md](docs/README.md)。
 
-- `docs/系统架构设计.md` — 分层架构、模块划分、数据流、部署与运维
-- `docs/概要设计说明.md` — 总体架构、模块划分、数据模型、计算口径（含 NESMA 与国标造价）
-- `docs/设计-结果页与导出.md` — 结果页四图、导出管线、信息架构与可访问性
-- `docs/设计-前端架构与交互.md` — 前端拆分与构建、复核表格、规则沉淀、设计令牌与主题、生态扩展
-- `docs/设计-数据与运维.md` — 估算历史与版本、入参校验、日志诊断、备份迁移、S1–S17 测试体系
-- `docs/设计-多语言边界-交付物恒为中文.md` — 界面双语与交付物语言边界
-- `docs/设计-PDF引擎选型.md` — Chromium printToPDF 选型与两遍渲染目录方案
-- `docs/ui-kit.md` — 核心 UI 组件 API、主题、响应式与验收
-- `docs/prd/20261121-工作量评估助手-PRD.md` — 完整需求基线（V1.1–V2.1）
+- `docs/design/系统架构设计.md` — 分层架构、模块划分、数据流、部署与运维
+- `docs/design/概要设计说明.md` — 总体架构、模块划分、数据模型、计算口径（含 NESMA 与国标造价）
+- `docs/design/结果页与导出设计.md` — 结果页四图、导出管线、信息架构与可访问性
+- `docs/design/前端架构与交互设计.md` — 前端拆分与构建、复核表格、规则沉淀、设计令牌与主题、生态扩展
+- `docs/design/数据与运维设计.md` — 估算历史与版本、入参校验、日志诊断、备份迁移、S1–S17 测试体系
+- `docs/design/多语言边界设计.md` — 界面双语与交付物语言边界
+- `docs/design/PDF引擎选型.md` — Chromium printToPDF 选型与两遍渲染目录方案
+- `docs/design/UI组件库.md` — 核心 UI 组件 API、主题、响应式与验收
+- `docs/prd/工作量评估助手-PRD.md` — 完整需求基线（V1.1–V2.1）
 - `docs/prd/未实现需求.md` — V2.1 与尾部缺口
 - `docs/DEMO.md` — 5 分钟演示脚本
 
@@ -401,7 +403,7 @@ Get-ChildItem $env:TEMP -Directory -Filter 'we_*' | Remove-Item -Recurse -Force 
 - **S17 显示 SKIP**：`Electron 关闭行为实机烟测`要真的起壳并点原生模态框，非 Windows、未装 `dev-shell/node_modules/electron`、或会话里没有交互桌面（服务/CI）时会被门住并打印原因，属预期不判红。要强制跑用 `WE_SHELL_TEST=1 npm test -- --only=S17`，强制跳用 `WE_SHELL_TEST=0`。
 - **`release/` 删不掉、改不了名**：历史遗留的 `release\*\win-unpacked\resources\app.asar` 可能被索引进程句柄占住（err=32）。`python scripts\_rm_locks.py release` 会列出占用者，重启 WorkBuddy 后再跑一次清理脚本。
 - **内网/离线构建拉不到 electron**：镜像源集中在 `scripts/publish.config.json` 的 `env` 段（`ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR`），不在脚本里硬编码；前端本身无 CDN 依赖。
-- **界面切成英文后导出的表还是中文**：这是设计边界，交付物（成品 xlsx / PERT 表 / 用户故事）恒为中文，理由与影响面见 `docs/设计-多语言边界-交付物恒为中文.md`。
+- **界面切成英文后导出的表还是中文**：这是设计边界，交付物（成品 xlsx / PERT 表 / 用户故事）恒为中文，理由与影响面见 `docs/design/多语言边界设计.md`。
 - **整跑时 S4/S6 偶发 FAIL、单跑却全绿**：无头 Chrome + CDP 在连续跑 UI 套件时会资源竞争（2026-10-29 实测：整跑 10/12 → `--only=S4` 13/13、`--only=S6` 17/17 → 再整跑 12/12）。先复跑确认，**连续两次同项失败才按回归处理**。
 - **双击 `scripts\一键发布.bat` 说没有 GH_TOKEN**：`.env` 要放在**仓库根**（脚本会先切到仓库根再加载），字段格式见 `scripts/.env.example`；可先跑 `scripts\一键发布.bat -PreflightOnly` 自检凭据与工具是否就位。
 
