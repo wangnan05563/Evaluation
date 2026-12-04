@@ -22,8 +22,17 @@ echo   [OK] 已结束引擎与桌面壳进程
 
 echo [2/3] 删除 release 目录...
 set "CLEAN_OK=1"
-if exist "release" rd /s /q "release" >nul 2>&1
-if exist "release" set "CLEAN_OK=0"
+REM release may be a junction to external build-artifacts: never rd /s the link itself
+if exist "release" (
+    fsutil reparsepoint query "release" >nul 2>&1
+    if errorlevel 1 (
+        rd /s /q "release" >nul 2>&1
+        if exist "release" set "CLEAN_OK=0"
+    ) else (
+        for /d %%d in ("release\*") do rd /s /q "%%d" >nul 2>&1
+        del /q /f /a "release\*" >nul 2>&1
+    )
+)
 if "!CLEAN_OK!"=="1" goto :rebuild
 
 echo   [WARN] release 删除不完整，正在定位占用进程...
