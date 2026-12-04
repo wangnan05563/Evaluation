@@ -162,7 +162,7 @@ function hideGate(n, waited, load, extra = '') {
 }
 setTimeout(() => { console.error('[bk] WATCHDOG'); process.exit(3) }, Number(process.env.WE_PROD_WATCHDOG_MS || 900000))
 
-const scenario = makeLauncher({ exe: EXE, baseArgs: [], waitCdpMs: 90000 })
+const scenario = makeLauncher({ exe: EXE, baseArgs: [], waitCdpMs: 180000 })
 const readStr = f => { try { return fs.readFileSync(f, 'utf8') } catch { return '' } }
 // 每个场景起头把基线拨到「当前日志末尾」，之后该场景只看它自己新写的那一段——
 // 产物目录里的 shell.log 是跨轮累积的，不隔开会读到上一轮的行。

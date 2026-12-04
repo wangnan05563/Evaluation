@@ -22,6 +22,7 @@ SCHEMA_VER = 2
 _DIFF_CMP_FIELDS = ("desc", "system", "type", "cx", "reuse", "modify", "count_item")
 MAX_ROWS = max(50, int(os.environ.get("WE_HIST_MAX") or 500))          # 保留上限，惰性清理
 MAX_ITEMS_BYTES = 1024 * 1024                                          # items_json 体积上限 1MB
+ROW_CACHE_LIMIT = 200                                                  # 详情解析缓存条数上限
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS estimation_history (
@@ -76,6 +77,15 @@ class HistStore:
     def __init__(self, db_path):
         self.db_path = str(db_path)
         self._lock = threading.Lock()
+        # 列表每行都要解析 summary_json；历史行不可变，用原文做键缓存可省掉重复解析
+        self._summary_cache = {}
+        # 迁移状态/ID 校验都要全表扫描+解析；结果只随写入变化，用数据代数失效
+        self._data_gen = 0
+        self._status_cache = None
+        self._validate_cache = None
+        # 详情按 id 缓存解析结果：detail 是高频只读端点，行不可变；迁移/删除会换代数自然失效。
+        # 约定调用方只读返回对象，避免修改污染缓存。
+        self._row_cache = {}
         self._init_schema()
 
     # ---- 基础 ----
@@ -273,6 +283,7 @@ class HistStore:
                 self._meta_set(c, "migration_state", "migrated")
                 self._meta_set(c, "migration_done_at", self._now())
                 c.commit()
+                self._data_gen += 1
                 self._log_event("migration_done", rows=len(todo), started_at=started)
                 return {"migrated": len(todo), "started_at": started}
             finally:
@@ -297,14 +308,20 @@ class HistStore:
                 c.execute("DELETE FROM history_items_backup")
                 self._meta_set(c, "migration_state", "rolled_back")
                 c.commit()
+                self._data_gen += 1
                 self._log_event("migration_rollback", restored=len(backups))
                 return {"ok": True, "restored": len(backups)}
             finally:
                 c.close()
 
     def migration_status(self):
-        """迁移向导状态：schema 版本、迁移状态、待迁移项、备份数、双读兼容计数。"""
+        """迁移向导状态：schema 版本、迁移状态、待迁移项、备份数、双读兼容计数。
+
+        全表扫描 + 逐行解析 items_json 在历史多时很重，结果只随写入变化，按代数缓存。
+        """
         with self._lock:
+            if self._status_cache and self._status_cache[0] == self._data_gen:
+                return json.loads(json.dumps(self._status_cache[1]))
             c = self._conn()
             try:
                 rows = c.execute("SELECT id,schema_ver,items_json FROM estimation_history").fetchall()
@@ -328,7 +345,7 @@ class HistStore:
                 state = self._meta_get(c, "migration_state") or "pending"
                 if state == "pending" and missing_items == 0:
                     state = "current"
-                return {
+                result = {
                     "schema_ver": SCHEMA_VER,
                     "migration_state": state,
                     "migrated_at": self._meta_get(c, "migration_done_at"),
@@ -338,6 +355,8 @@ class HistStore:
                     "backups": backups, "can_rollback": backups > 0,
                     "dual_read": True,
                 }
+                self._status_cache = (self._data_gen, result)
+                return json.loads(json.dumps(result))
             finally:
                 c.close()
 
@@ -369,8 +388,13 @@ class HistStore:
         return len(its), issues
 
     def validate_ids(self):
-        """映射表校验：缺失、重复、未知映射、版本组不一致、替换链断裂。"""
+        """映射表校验：缺失、重复、未知映射、版本组不一致、替换链断裂。
+
+        与迁移状态一样是全表扫描，结果只随写入变化，按数据代数缓存。
+        """
         with self._lock:
+            if self._validate_cache and self._validate_cache[0] == self._data_gen:
+                return json.loads(json.dumps(self._validate_cache[1]))
             c = self._conn()
             try:
                 rows = c.execute("SELECT id,version_group,items_json FROM estimation_history").fetchall()
@@ -385,8 +409,10 @@ class HistStore:
                 for sid, groups in seen_global.items():
                     if len(groups) > 1:
                         issues.append({"kind": "cross_group", "stable_id": sid, "groups": sorted(groups)})
-                return {"ok": not issues, "rows": len(rows), "items": item_count,
-                        "mapped": len(mapped), "issues": issues}
+                result = {"ok": not issues, "rows": len(rows), "items": item_count,
+                          "mapped": len(mapped), "issues": issues}
+                self._validate_cache = (self._data_gen, result)
+                return json.loads(json.dumps(result))
             finally:
                 c.close()
 
@@ -429,6 +455,7 @@ class HistStore:
                                      (n - MAX_ROWS,)).fetchall()
                     c.executemany("DELETE FROM estimation_history WHERE id=?", [(r["id"],) for r in olds])
                 c.commit()
+                self._data_gen += 1
                 return {"id": hid, "version_group": group, "version_no": vno, "items": items}
             finally:
                 c.close()
@@ -439,6 +466,7 @@ class HistStore:
             try:
                 cur = c.execute("DELETE FROM estimation_history WHERE id=?", (hid,))
                 c.commit()
+                self._data_gen += 1
                 return cur.rowcount > 0
             finally:
                 c.close()
@@ -463,12 +491,18 @@ class HistStore:
                 out = []
                 for r in rows:
                     d = dict(r)
-                    try:
-                        s = json.loads(d.pop("summary_json") or "{}")
-                        d["count"] = s.get("count")
-                        d["us_total"] = s.get("us_total") or s.get("total_us")
-                    except Exception:
-                        d["count"] = d["us_total"] = None
+                    raw = d.pop("summary_json") or "{}"
+                    hit = self._summary_cache.get(d["id"])
+                    if hit is not None and hit[0] == raw:
+                        d["count"], d["us_total"] = hit[1], hit[2]
+                    else:
+                        try:
+                            s = json.loads(raw)
+                            cnt, ust = s.get("count"), s.get("us_total") or s.get("total_us")
+                        except Exception:
+                            cnt = ust = None
+                        self._summary_cache[d["id"]] = (raw, cnt, ust)
+                        d["count"], d["us_total"] = cnt, ust
                     out.append(d)
                 return {"ok": True, "total": total, "rows": out}
             finally:
@@ -476,6 +510,9 @@ class HistStore:
 
     def get(self, hid):
         with self._lock:
+            hit = self._row_cache.get(hid)
+            if hit is not None and hit[0] == self._data_gen:
+                return dict(hit[1])   # 浅拷贝：调用方可追加 versions 等响应字段而不污染缓存
             c = self._conn()
             try:
                 r = c.execute("SELECT * FROM estimation_history WHERE id=?", (hid,)).fetchone()
@@ -487,6 +524,9 @@ class HistStore:
                 d["summary"] = json.loads(d["summary_json"]) if d["summary_json"] else None
                 for k in ("params_json", "items_json", "summary_json"):
                     d.pop(k, None)
+                if len(self._row_cache) >= ROW_CACHE_LIMIT:
+                    self._row_cache.clear()   # 简单上限：超限整体失效，避免无界内存
+                self._row_cache[hid] = (self._data_gen, d)
                 return d
             finally:
                 c.close()

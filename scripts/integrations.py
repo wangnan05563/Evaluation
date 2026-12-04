@@ -10,6 +10,7 @@ import base64
 import contextlib
 import json
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -255,6 +256,10 @@ class IntegrationStore:
         self.db_path = str(db_path)
         self._protect = protect or (lambda s: s)
         self._unprotect = unprotect or (lambda s: s)
+        # DPAPI 解密较慢，而配置在请求链路里被反复读取；缓存解密结果可省掉重复调用。
+        # 以 config_json 原文为键：save 写入新密文后旧条目自然不命中，无需逐处清理。
+        self._dec_cache = {}
+        self._dec_lock = threading.Lock()
         self._init()
 
     @contextlib.contextmanager
@@ -313,7 +318,16 @@ class IntegrationStore:
     def _row(self, row):
         if row is None:
             return None
-        cfg = self._decrypt(json.loads(row["config_json"] or "{}"))
+        raw = row["config_json"] or "{}"
+        with self._dec_lock:
+            hit = self._dec_cache.get(row["id"])
+        if hit is not None and hit[0] == raw:
+            cfg = dict(hit[1])   # 浅拷贝：防止调用方就地修改污染缓存
+        else:
+            cfg = self._decrypt(json.loads(raw))
+            with self._dec_lock:
+                self._dec_cache[row["id"]] = (raw, cfg)
+            cfg = dict(cfg)
         return {
             "id": row["id"], "kind": row["kind"], "name": row["name"],
             "enabled": bool(row["enabled"]), "config": cfg,

@@ -4284,6 +4284,9 @@ function beginGenProgress(){
   // 抽为 progressPoller 工厂：状态自封装，绘制决策集中一处，beginGenProgress 只做编排。
   const P=progressPoller(t0);
   genProgPaint(2,"正在提交生成请求…");
+  // 异步生成：服务端在进度表写入终态（error 或 result），这里只交付一次
+  let settleResolve=null,settleReject=null,settledDone=false;
+  const resultP=new Promise((res,rej)=>{settleResolve=res;settleReject=rej;});
   const tick=async ()=>{
     if(P.settled)return;   // 已结束（finish/fail）后不再绘制，防止在途轮询覆盖结果态
     let j=null;
@@ -4292,6 +4295,12 @@ function beginGenProgress(){
       j=await r.json();
     }catch(e){/* 轮询异常不打断生成主流程 */}
     if(P.settled)return;
+    const pr=j&&j.ok&&j.progress;
+    if(pr&&pr.done&&!settledDone){
+      settledDone=true;
+      if(pr.error)settleReject(new Error(pr.error));else settleResolve(pr.result||null);
+      return;
+    }
     P.consume(j,genProgPaint);
     if(P.painted)return;
     // 服务端无进度记录（旧实例/接口不可用）：按耗时推进并停在 92%，不伪装真实阶段
@@ -4303,6 +4312,14 @@ function beginGenProgress(){
   genPollTimer=setInterval(tick,300);tick();
   return {
     job,
+    // 等待服务端终态：完成返回结果体，失败抛错；超时按 AbortError 处理（沿用 genErrorMessage 文案）
+    awaitResult(ms){
+      let timer=null;
+      return Promise.race([
+        resultP,
+        new Promise((_,rej)=>{timer=setTimeout(()=>rej(Object.assign(new Error("timeout"),{name:"AbortError"})),ms);})
+      ]).finally(()=>{if(timer)clearTimeout(timer);});
+    },
     async finish(txt){
       P.settled=true;
       if(genPollTimer){clearInterval(genPollTimer);genPollTimer=null;}
@@ -4406,15 +4423,18 @@ $("#goRes").addEventListener("click",async ()=>{
   await _precheckBeforeGenerate();
   const btn=$("#goRes");btn.disabled=true;
   const prog=beginGenProgress();
+  // 提交只做校验+入队，设较短兜底；真正的生成等待由 awaitResult 按 genTimeoutMs 控制
   const ctl=new AbortController();
-  const guard=setTimeout(()=>ctl.abort(),genTimeoutMs());   // 超时兜底：中止等待，恢复按钮
+  const guard=setTimeout(()=>ctl.abort(),30000);
   try{
-    const resp=await fetch(API+"/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},signal:ctl.signal,
-      body:JSON.stringify(buildGeneratePayload(prog.job))});
+    const resp=await fetch(API+"/api/generate/jobs",{method:"POST",headers:{"Content-Type":"application/json"},
+      signal:ctl.signal,body:JSON.stringify(buildGeneratePayload(prog.job))});
     const res=await resp.json();
     // 服务端 msg 经 lm() 映射；缺 msg 时用字典兜底（不直写中文，防英文态漏中文）
     if(!res.ok)throw new Error(res.msg?lm(res):t("gen.fail"));
-    await _applyGenerateResult(res,prog);
+    const result=await prog.awaitResult(genTimeoutMs());
+    if(!result)throw new Error(t("gen.fail"));
+    await _applyGenerateResult(result,prog);
   }catch(err){
     const msg=genErrorMessage(err);
     prog.fail(msg);toast(msg);
@@ -6828,7 +6848,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 /* T06172 / REQ-002：核心 UI 组件库（按钮 / 输入 / 弹窗 / 抽屉 / 表格 / 图表）。
    零依赖、原生 DOM；颜色/圆角/字号全部走现有主题变量，因此亮/暗/高对比自动跟随。
-   使用说明见 docs/ui-kit.md。 */
+   使用说明见 docs/design/UI组件库.md。 */
 (function () {
   "use strict";
   var seq = 0;

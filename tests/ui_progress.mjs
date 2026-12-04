@@ -96,10 +96,10 @@ const st3 = JSON.parse(await ev(`JSON.stringify({step:document.body.dataset.step
 check('S3 跳转后进度条收起、按钮恢复可用', st3.on === false && st3.btnDisabled === false, `dlName=${st3.dl} step=${st3.step}`);
 await shot('_t00927_s3_result.png');
 
-// ---------- S4 失败兜底：阻断 /api/generate ----------
+// ---------- S4 失败兜底：阻断异步生成入队 /api/generate/jobs ----------
 await ev(`goPage('work'); goStep('review');`);
 await sleep(400);
-await send('Network.setBlockedURLs', { urls: ['*/api/generate'] }, S);
+await send('Network.setBlockedURLs', { urls: ['*/api/generate/jobs'] }, S);
 await ev(`document.querySelector('#goRes').click();`);
 await sleep(1200);
 const st4 = JSON.parse(await ev(`(()=>{const p=document.querySelector('#genProg');
@@ -110,10 +110,10 @@ await sleep(3000);
 check('S4 失败提示随后自动收起', (await ev(`!document.querySelector('#genProg').classList.contains('on')`)) === true);
 await send('Network.setBlockedURLs', { urls: [] }, S);
 
-// ---------- S5 超时兜底：请求被挂住不返回 → 到点中止并恢复按钮 ----------
+// ---------- S5 超时兜底：入队成功后阻断进度轮询 → 到点中止并恢复按钮 ----------
 await ev(`goPage('work'); goStep('review');`);
 await ev(`window.WL_GEN_TIMEOUT_MS=1500;`);
-await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/generate' }] }, S);
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/generate/progress*' }] }, S);
 await sleep(400);
 await ev(`document.querySelector('#goRes').click();`);
 const okTimeout = await waitFor(async () => (await ev(`document.querySelector('#genProg').classList.contains('err')`)) === true, 10000, '超时兜底');

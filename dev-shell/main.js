@@ -217,8 +217,8 @@ async function startBackend() {
   children.push(child)
   backendPid = child.pid || null
   appendLog(BACKEND_LOG, '[sidecar] backend started PID', child.pid)
-  const ready = await waitPort(PORT, 30000)
-  if (!ready) appendLog(BACKEND_LOG, '[sidecar] WARN: 后端 30s 内未就绪，窗口可能暂时无法访问 API')
+  const ready = await waitPort(PORT, 120000)
+  if (!ready) appendLog(BACKEND_LOG, '[sidecar] WARN: 后端 120s 内未就绪，窗口可能暂时无法访问 API')
   return ready
 }
 

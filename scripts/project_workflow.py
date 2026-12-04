@@ -101,6 +101,12 @@ class WorkflowStore:
     def __init__(self, db_path):
         self.db_path = str(db_path)
         self._lock = threading.RLock()
+        self._sync_lock = threading.Lock()
+        # 项目详情/列表是高频只读端点；数据只随 ensure/transition 变化，用代数缓存失效。
+        # get 返回浅拷贝，调用方可安全追加 versions/signoff 等响应字段而不污染缓存。
+        self._data_gen = 0
+        self._row_cache = {}
+        self._list_cache = None
         self._init_schema()
         self._synced = False
 
@@ -193,23 +199,30 @@ class WorkflowStore:
                     con.execute("UPDATE project_workflow SET title=?,version_hash=?,updated_at=? WHERE project_id=?",
                                 (title, str(version_hash or ""), ts, project_id))
                 con.commit()
+                self._data_gen += 1
                 return self.get(project_id)
             finally:
                 con.close()
 
-    def sync_from_history(self, hist, limit=200):
-        """把已有 estimation.db 版本组补登记为草稿项目（幂等，一次进程内只扫一次）。"""
-        if self._synced or hist is None:
+    def _sync_locked(self, hist, limit):
+        """执行全量补登记；调用方必须已持有 _sync_lock。"""
+        if self._synced:
             return 0
         added = 0
         try:
             rows = hist.list(limit=limit).get("rows") or []
+            # 已登记且版本一致的项目直接跳过：否则每次启动都全量 UPDATE，几百个项目要十几秒
+            existing = {p["project_id"]: (p.get("version_no"), str(p.get("history_id") or ""))
+                        for p in self.list_projects()}
             seen = set()
             for row in rows:
                 group = str(row.get("version_group") or "")
                 if not group or group in seen:
                     continue
                 seen.add(group)
+                # 先按列表行判断，避免为已登记项目再读一次完整明细（与在线请求争 history 锁）
+                if existing.get(group) == (row.get("version_no"), str(row.get("id") or "")):
+                    continue
                 detail = hist.get(row.get("id"))
                 if not detail:
                     continue
@@ -219,21 +232,60 @@ class WorkflowStore:
                 self.ensure(project_id=group, title=detail.get("title"), version_no=detail.get("version_no"),
                             history_id=detail.get("id"), version_hash=vhash)
                 added += 1
+            return added
         finally:
             self._synced = True
-        return added
+
+    def sync_from_history(self, hist, limit=200):
+        """把已有 estimation.db 版本组补登记为草稿项目（幂等，一次进程内只扫一次）。
+
+        并发首请求不能各自全量扫描：N 个请求各扫一遍会把写库放大 N 倍并拖死服务。
+        抢不到同步权的请求直接返回现有列表，本次同步完成后的请求即可看到全量数据。
+        """
+        if self._synced or hist is None:
+            return 0
+        if not self._sync_lock.acquire(blocking=False):
+            return 0
+        try:
+            return self._sync_locked(hist, limit)
+        finally:
+            self._sync_lock.release()
+
+    def sync_async(self, hist, limit=200):
+        """后台补登记历史项目：全量扫描在历史较多时要十几秒，不能占用首个列表请求。"""
+        if self._synced or hist is None:
+            return False
+        if not self._sync_lock.acquire(blocking=False):
+            return False
+        threading.Thread(target=self._sync_in_thread, args=(hist, limit), daemon=True).start()
+        return True
+
+    def _sync_in_thread(self, hist, limit):
+        try:
+            self._sync_locked(hist, limit)
+        except Exception as e:
+            print(f"[workflow] 后台补登记失败: {type(e).__name__}: {e}", flush=True)
+        finally:
+            self._sync_lock.release()
 
     def list_projects(self):
         with self._lock:
+            if self._list_cache is not None and self._list_cache[0] == self._data_gen:
+                return [dict(p) for p in self._list_cache[1]]
             con = self._conn()
             try:
                 rows = con.execute("SELECT * FROM project_workflow ORDER BY updated_at DESC, title").fetchall()
-                return [dict(r) for r in rows]
+                out = [dict(r) for r in rows]
+                self._list_cache = (self._data_gen, out)
+                return [dict(p) for p in out]
             finally:
                 con.close()
 
     def get(self, project_id):
         with self._lock:
+            hit = self._row_cache.get(str(project_id))
+            if hit is not None and hit[0] == self._data_gen:
+                return dict(hit[1])
             con = self._conn()
             try:
                 row = con.execute(SQL_SELECT_BY_PROJECT, (str(project_id),)).fetchone()
@@ -243,7 +295,8 @@ class WorkflowStore:
                 out["events"] = [dict(r) for r in con.execute(
                     "SELECT * FROM workflow_events WHERE project_id=? ORDER BY id", (str(project_id),)).fetchall()]
                 out["short_hash"] = self.short_hash(out.get("version_hash"))
-                return out
+                self._row_cache[str(project_id)] = (self._data_gen, out)
+                return dict(out)
             finally:
                 con.close()
 
@@ -298,6 +351,7 @@ class WorkflowStore:
                             object_ref=f"v{row['version_no']} / {row['history_id'] or '—'}",
                             version_no=row["version_no"], version_hash=row["version_hash"], at=ts)
                 con.commit()
+                self._data_gen += 1
                 return self.get(str(project_id))
             finally:
                 con.close()
@@ -321,9 +375,13 @@ class WorkflowStore:
                     if e.get("action") in (ACTION_REJECT, ACTION_SIGN) and e.get("opinion")]
         return opinions or ["请核对估算明细与追溯矩阵后签收。"]
 
-    def signoff(self, project_id):
-        """返回可直接并入 audit_package payload 的签收段。"""
-        detail = self.get(project_id)
+    def signoff(self, project_id, detail=None):
+        """返回可直接并入 audit_package payload 的签收段。
+
+        detail 可由调用方传入已查询结果，避免同一请求内重复查库。
+        """
+        if detail is None:
+            detail = self.get(project_id)
         if detail is None:
             raise WorkflowError("not_found", "项目不存在", 404)
         events = detail.get("events") or []

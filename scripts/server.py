@@ -6,7 +6,7 @@
   POST /api/generate      候选清单(JSON) + 参数 → 生成成品 xlsx，返回汇总+下载句柄
   GET  /api/download?s=xx 下载生成的成品 xlsx
 """
-import base64, gc, hmac, io, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse, uuid, webbrowser
+import base64, gc, hmac, io, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, urllib.parse, uuid, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit, parse_qs, quote
@@ -140,13 +140,19 @@ GEN_PROGRESS_LOCK = threading.Lock()
 GEN_PROGRESS_TTL = 900          # 秒；超时记录在下一次读写时惰性清理
 
 
-def _gen_progress_set(job, pct, stage, done=False, error=None):
-    """写入某次生成任务的阶段进度；job 为空时静默忽略（保持旧客户端兼容）。"""
+def _gen_progress_set(job, pct, stage, done=False, error=None, result=None):
+    """写入某次生成任务的阶段进度；job 为空时静默忽略（保持旧客户端兼容）。
+
+    result 仅异步生成在完成时写入：前端轮询到 done 后直接取结果，无需另开结果端点。
+    """
     if not job:
         return
+    rec = {"pct": max(0, min(100, int(pct))), "stage": stage,
+           "done": bool(done), "error": error, "ts": time.time()}
+    if result is not None:
+        rec["result"] = result
     with GEN_PROGRESS_LOCK:
-        GEN_PROGRESS[job] = {"pct": max(0, min(100, int(pct))), "stage": stage,
-                             "done": bool(done), "error": error, "ts": time.time()}
+        GEN_PROGRESS[job] = rec
 
 
 def _gen_progress_get(job):
@@ -591,6 +597,7 @@ try:
         """费率与基准多版本存取（负数/超界拒绝，见 gb_engine.rates_ok）。"""
         def __init__(self, path):
             self.path = str(path)
+            self._wlock = threading.Lock()
             self.reload()
         def reload(self):
             with open(self.path, 'rb') as f:
@@ -610,14 +617,25 @@ try:
                     raise ValueError(f"版本 {name} 数值非法（负数/超界）")
             if doc.get("selected") not in (doc.get("versions") or {}):
                 raise ValueError("selected 版本不存在")
-            doc["version"] = int(self.doc.get("version", 1)) + 1
-            doc["updated_at"] = _dt.now().isoformat(timespec='seconds')
-            tmp = self.path + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(doc, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.path)
-            self.reload()
-            return {"version": self.doc["version"], "updated_at": self.doc["updated_at"]}
+            # 写操作串行化 + 每次用唯一临时文件：并发保存若共用固定 .tmp，
+            # 会互相覆盖/抢占（Windows 下表现为 WinError 32，上层返回 400）
+            with self._wlock:
+                doc["version"] = int(self.doc.get("version", 1)) + 1
+                doc["updated_at"] = _dt.now().isoformat(timespec='seconds')
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or '.',
+                                           prefix=os.path.basename(self.path) + '.', suffix='.tmp')
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                        json.dump(doc, f, ensure_ascii=False, indent=1)
+                    os.replace(tmp, self.path)
+                except BaseException:
+                    try:
+                        os.unlink(tmp)       # 失败时清理，避免残留 .tmp 堆积
+                    except OSError:
+                        pass
+                    raise
+                self.reload()
+                return {"version": self.doc["version"], "updated_at": self.doc["updated_at"]}
 
     RATES = RatesStore(_rates_path)
 except Exception as e:
@@ -752,19 +770,35 @@ def _i18n_seed():
         print(f"[i18n] 字典播种失败（不影响启动）: {type(e).__name__}: {e}", flush=True)
 
 
+_i18n_cache = {}
+
+
 def load_i18n(lang):
     """读界面文案字典。字典缺失返回空字典而非抛错——i18n 是增强项，
-    缺翻译时前端 t() 会回退显示 key（中文原文），不应让整个接口 500。"""
+    缺翻译时前端 t() 会回退显示 key（中文原文），不应让整个接口 500。
+
+    字典约百 KB，用 mtime 缓存避免每次请求重复读盘与解析；返回浅拷贝，
+    防止调用方修改顶层键污染缓存。
+    """
     p = _i18n_path(lang)
     if not p or not p.exists():
         return {}
     try:
+        mt = p.stat().st_mtime_ns
+    except OSError:
+        return {}
+    hit = _i18n_cache.get(lang)
+    if hit and hit[0] == mt:
+        return dict(hit[1])
+    try:
         with open(p, "rb") as f:
             doc = json.loads(f.read().decode("utf-8-sig"))
-        return doc.get("strings") if isinstance(doc, dict) and isinstance(doc.get("strings"), dict) else {}
+        strings = doc.get("strings") if isinstance(doc, dict) and isinstance(doc.get("strings"), dict) else {}
     except Exception as e:
         print(f"[i18n] 字典读取失败（{lang}）: {type(e).__name__}: {e}", flush=True)
         return {}
+    _i18n_cache[lang] = (mt, strings)
+    return dict(strings)
 
 
 _i18n_seed()   # 启动即播种，使全新安装的实例也能取到字典
@@ -992,29 +1026,59 @@ def _merge_config(cfg):
     }
 
 
+_config_cache = {"sig": None, "cfg": None}
+
+
+def _config_sig():
+    """配置签名（主/备文件的 mtime+size），用于判断缓存是否仍有效。"""
+    sig = []
+    for p in (CONF_FILE, CONF_BAK):
+        try:
+            st = p.stat()
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
+
+
 def load_config():
-    """读配置；不存在返回默认，损坏时回退 .bak，仍失败则 fail-closed 到工作组。"""
+    """读配置；不存在返回默认，损坏时回退 .bak，仍失败则 fail-closed 到工作组。
+
+    配置在请求链路里被高频读取：用文件签名挡掉重复读盘与密钥解密。返回深拷贝，
+    避免调用方就地修改后污染其他请求。
+    """
+    sig = _config_sig()
     with CONFIG_LOCK:
-        had_file = False
-        for path in (CONF_FILE, CONF_BAK):
-            if not path.exists():
-                continue
-            had_file = True
-            try:
-                cfg = json.loads(path.read_text(encoding="utf-8-sig"))
-                if not isinstance(cfg, dict):
-                    raise ValueError("config root is not an object")
-                return _decrypt_sso_secret(_decrypt_llm_key(_merge_config(cfg)))
-            except Exception as e:
-                print(f"[config] 读取失败 {path.name}: {type(e).__name__}: {e}", flush=True)
-        if had_file:
-            # 文件存在但主/备都不可解析：不能静默回退 standalone 关闭鉴权，
-            # 保持工作组门禁，让用户仍可从登录页或配置中心恢复。
-            print("[config] 主配置与备份均不可用，安全回退到 workgroup", flush=True)
-            cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-            cfg["deployment"]["mode"] = "workgroup"
-            return cfg
-        return json.loads(json.dumps(DEFAULT_CONFIG))
+        if _config_cache["cfg"] is not None and _config_cache["sig"] == sig:
+            return json.loads(json.dumps(_config_cache["cfg"]))
+        cfg = _load_config_uncached()
+        _config_cache["sig"] = sig
+        _config_cache["cfg"] = cfg
+        return json.loads(json.dumps(cfg))
+
+
+def _load_config_uncached():
+    """load_config 的无缓存实现（调用方需持有 CONFIG_LOCK）。"""
+    had_file = False
+    for path in (CONF_FILE, CONF_BAK):
+        if not path.exists():
+            continue
+        had_file = True
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(cfg, dict):
+                raise ValueError("config root is not an object")
+            return _decrypt_sso_secret(_decrypt_llm_key(_merge_config(cfg)))
+        except Exception as e:
+            print(f"[config] 读取失败 {path.name}: {type(e).__name__}: {e}", flush=True)
+    if had_file:
+        # 文件存在但主/备都不可解析：不能静默回退 standalone 关闭鉴权，
+        # 保持工作组门禁，让用户仍可从登录页或配置中心恢复。
+        print("[config] 主配置与备份均不可用，安全回退到 workgroup", flush=True)
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+        cfg["deployment"]["mode"] = "workgroup"
+        return cfg
+    return json.loads(json.dumps(DEFAULT_CONFIG))
 
 
 def _apply_llm_settings(cfg, llm):
@@ -1144,14 +1208,31 @@ def _backup_config_file():
         shutil.copy2(CONF_FILE, CONF_BAK)
 
 
+def _replace_with_retry(src, dst, attempts=5, delay=0.05):
+    """Windows 上目标文件可能被杀毒/索引短暂占用，os.replace 偶发 WinError 5/32；
+    短重试跨过占用窗口，避免把可恢复的瞬时冲突暴露成 500。"""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
 def _write_config_atomic(cfg):
+    # 唯一临时文件：并发保存共用固定 .tmp 会在 replace 时互相抢占
+    _backup_config_file()
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(CONF_FILE) or ".",
+                               prefix=CONF_FILE.name + ".", suffix=".tmp")
     try:
-        _backup_config_file()
-        CONF_TMP.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(CONF_TMP, CONF_FILE)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(cfg, ensure_ascii=False, indent=2))
+        _replace_with_retry(tmp, CONF_FILE)
     except Exception:
         try:
-            CONF_TMP.unlink()
+            os.unlink(tmp)               # 失败时清理，避免残留 .tmp 堆积
         except OSError:
             pass
         raise
@@ -2282,7 +2363,7 @@ AUTH_REST_RULES = [
 
 AUTH_CREATE_PATHS = {
     API_RECOGNIZE, "/api/recognize/jobs", "/api/recognize/cancel", "/api/recognize/resume",
-    API_GENERATE, "/api/ifpug/summary", "/api/story/push",
+    API_GENERATE, "/api/generate/jobs", "/api/ifpug/summary", "/api/story/push",
 }
 
 AUTH_EXACT_RULES = {
@@ -2290,6 +2371,10 @@ AUTH_EXACT_RULES = {
     "/api/rbac/audit": (rbac.P_AUDIT_READ, "audit", ""),
     API_RBAC_SSO_CONFIG: (rbac.P_SET_WRITE, "sso", ""),
 }
+
+# /api/models 会外呼 OpenAI 兼容 /models；短 TTL 复用，避免频繁打开下拉时重复联网
+_MODELS_CACHE = {"key": None, "at": 0.0, "payload": None}
+MODELS_TTL = 60.0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3062,7 +3147,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(503, {"ok": False, **_m("workflow.srv_unavailable", ERR_WORKFLOW_NOT_READY)})
             return
         try:
-            WORKFLOW.sync_from_history(HIST)
+            # 首次全量补登记可能耗时十几秒，放后台执行；列表先返回已登记数据
+            WORKFLOW.sync_async(HIST)
             projects = WORKFLOW.list_projects()
             counts = dict.fromkeys(project_workflow.STATUSES, 0)
             for p in projects:
@@ -3134,11 +3220,19 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _available_models():
-        """获取可用模型列表：优先用已存 key 调 /models；失败回退预设清单。"""
+        """获取可用模型列表：优先用已存 key 调 /models；失败回退预设清单。
+
+        远程查询有网络开销且最长等 15s，短 TTL 复用结果，避免反复打开下拉时外呼。
+        """
         cfg = load_config()
         lst = PROVIDERS.get(cfg["provider"], {}).get("models", [])
         api = cfg["llm"].get("api") or ""
         key = cfg["llm"].get("key") or ""
+        ck = (cfg["provider"], api, key)
+        now = time.time()
+        hit = _MODELS_CACHE
+        if hit["payload"] is not None and hit["key"] == ck and now - hit["at"] < MODELS_TTL:
+            return hit["payload"]
         try:
             if api and key:
                 url = chat_completions_url(api).replace(CHAT_SUFFIX, "/models")
@@ -3150,7 +3244,9 @@ class Handler(BaseHTTPRequestHandler):
                     lst = ids
         except Exception:
             pass  # 拉取失败时静默回退预设清单，避免连接测试/模型获取因网络而 500
-        return {"ok": True, "models": lst, "provider": cfg["provider"]}
+        payload = {"ok": True, "models": lst, "provider": cfg["provider"]}
+        _MODELS_CACHE.update(key=ck, at=now, payload=payload)
+        return payload
 
     def _send_attachment(self, data, content_type, name):
         self.send_response(200)
@@ -3282,6 +3378,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/pickdir": "_post_pickdir",
         "/api/config/test": "_post_config_test",
         API_GENERATE: "_post_generate",
+        "/api/generate/jobs": "_post_generate_jobs",
         "/api/ifpug/summary": "_post_ifpug_summary",
         "/api/pert/project": "_post_pert_project",
         "/api/pert/projects": "_post_pert_projects",
@@ -3301,7 +3398,7 @@ class Handler(BaseHTTPRequestHandler):
     HISTORY_DELETE_RE = re.compile(r"^/api/history/([0-9a-f]{32})$")
     # 处理器入参形态：2=(path, raw)，1=(raw)，0=()；未列出的默认 1
     POST_ARITY = {
-        "_post_recognize": 2, "_post_generate": 2, "_post_update_install": 0,
+        "_post_recognize": 2, "_post_generate": 2, "_post_generate_jobs": 2, "_post_update_install": 0,
         "_post_pickdir": 0, "_post_pert_projects": 0, "_post_eval_run": 0,
         "_post_theme_reset": 0, "_post_pert_calibration": 0,
         "_post_history_ids_migrate": 0, "_post_history_ids_rollback": 0,
@@ -3330,9 +3427,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"ok": False})
 
+    # 重任务闸门：识别/生成/审计/签收/pert 生成单次可达数秒到数十秒，并发放开会让
+    # 线程与 CPU 无上限堆积；最多 2 个并行，其余排队，超时快速返回 503 而不是拖垮服务。
+    HEAVY_PATHS = {API_RECOGNIZE, API_GENERATE, "/api/audit/package",
+                   "/api/workflow/signoff-package", "/api/pert/generate"}
+    HEAVY_SLOTS = threading.BoundedSemaphore(2)
+    HEAVY_WAIT = 30.0
+
     def _dispatch_post(self, path, raw):
         name = self.POST_ROUTES.get(path)
         if name:
+            if path in self.HEAVY_PATHS:
+                if not self.HEAVY_SLOTS.acquire(timeout=self.HEAVY_WAIT):
+                    self._json(503, {"ok": False, "code": "busy", "msg": "系统繁忙，请稍后重试"})
+                    return True
+                try:
+                    self._call_post(name, path, raw)
+                finally:
+                    self.HEAVY_SLOTS.release()
+                return True
             self._call_post(name, path, raw)
             return True
         if self.HISTORY_DELETE_RE.match(path):
@@ -3779,7 +3892,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 detail = WORKFLOW.get(wf_pid)
                 if detail:
-                    payload["signoff"] = WORKFLOW.signoff(wf_pid)
+                    payload["signoff"] = WORKFLOW.signoff(wf_pid, detail)
                     payload["version_hash"] = WORKFLOW.short_hash(detail.get("version_hash"))
                     payload["workflow"] = {"project_id": wf_pid, "status": detail.get("status"),
                                            "signer": detail.get("signer"), "signed_at": detail.get("signed_at"),
@@ -3890,7 +4003,9 @@ class Handler(BaseHTTPRequestHandler):
         return None, {"job": job, "items": items, "q_check": q_check, "q_trace": q_trace,
                       "method": method, "cx_mode": cx_mode, "req_title": req_title, "sid": sid}
 
-    def _generate_validation_error(self, payload, path, job=None):
+    @staticmethod
+    def _validation_error_body(payload, path):
+        """返回生成校验失败的错误体；通过返回 None。抽成纯函数供同步/异步入口共用。"""
         try:
             V.check_generate(payload)
         except V.VErr as e:
@@ -3900,15 +4015,22 @@ class Handler(BaseHTTPRequestHandler):
                 body["msgKey"] = e.key
             if getattr(e, "vargs", None):
                 body["msgArgs"] = e.vargs
-            self._json(400, body)
-            return True
+            return body
+        return None
+
+    def _generate_validation_error(self, payload, path, job=None):
+        try:
+            body = self._validation_error_body(payload, path)
         except Exception as e:
             # 校验器出现非预期异常时也要落失败态，避免前端进度条永久停在 15%。
             if job is not None:
                 _gen_progress_set(job, 100, "生成失败", done=True, error=str(e))
             SLOG.error("api", "validate_internal", path=path, err=str(e))
             raise
-        return None
+        if body is None:
+            return None
+        self._json(400, body)
+        return True
 
     def _render_workbook(self, payload, items, job, out, method, cx_mode):
         recalc_info = {}      # T00931：由 run_from_json 回填公式缓存重算的调度结果
@@ -3935,47 +4057,91 @@ class Handler(BaseHTTPRequestHandler):
             raise
         return summary, recalc_info
 
+    def _run_generate(self, payload, ctx):
+        """渲染成品表并落库，返回成功响应体；同步端点与异步任务共用同一套结果口径。"""
+        out = OUTDIR / ctx["sid"]
+        summary, recalc_info = self._render_workbook(payload, ctx["items"], ctx["job"], out,
+                                                     ctx["method"], ctx["cx_mode"])
+        recalc_mode = recalc_info.get("mode", "off")
+        hist = self._insert_generation_history(payload, ctx["items"], summary, ctx["sid"], ctx["req_title"],
+                                               ctx["method"], recalc_mode, ctx["cx_mode"])
+        q_check, q_trace = ctx["q_check"], ctx["q_trace"]
+        return {"ok": True, "sid": ctx["sid"], "items": (hist or {}).get("items") or ctx["items"],
+                "summary": summary, "recalc": recalc_mode,
+                "history_id": (hist or {}).get("id"),
+                "version_group": (hist or {}).get("version_group"),
+                "version_no": (hist or {}).get("version_no"),
+                "quality_precheck": {
+                    "ok": q_check.get("ok"),
+                    "run_id": q_trace.get("run_id"),
+                    "created_at": q_trace.get("created_at"),
+                    "duplicate_count": q_check.get("duplicate_count"),
+                    "missing": len(q_check.get("missing") or []),
+                    "missing_count": len(q_check.get("missing") or []),
+                    "invalid": len(q_check.get("invalid") or []),
+                    "invalid_count": len(q_check.get("invalid") or []),
+                    "evidence_missing": len(q_check.get("evidence_missing") or []),
+                    "evidence_missing_count": len(q_check.get("evidence_missing") or []),
+                    "checked": q_check.get("checked"),
+                }}
+
     def _post_generate(self, path, raw):
         payload = json.loads(raw.decode("utf-8"))
         err, ctx = self._generate_context(payload)
         if err:
             return err
         job = ctx["job"]
-        items = ctx["items"]
-        q_check = ctx["q_check"]
-        q_trace = ctx["q_trace"]
-        method = ctx["method"]
-        cx_mode = ctx["cx_mode"]
-        req_title = ctx["req_title"]
-        sid = ctx["sid"]
-        out = OUTDIR / sid
         _gen_progress_set(job, 15, "正在生成成品表（填充母版明细）…")
         err = self._generate_validation_error(payload, path, job)
         if err:
             return err
-        summary, recalc_info = self._render_workbook(payload, items, job, out, method, cx_mode)
-        recalc_mode = recalc_info.get("mode", "off")
-        _gen_progress_set(job, 100, "生成完成（公式缓存后台补算中）" if recalc_mode == "async" else "生成完成",
+        body = self._run_generate(payload, ctx)
+        _gen_progress_set(job, 100, "生成完成（公式缓存后台补算中）" if body["recalc"] == "async" else "生成完成",
                           done=True)
-        hist = self._insert_generation_history(payload, items, summary, sid, req_title, method, recalc_mode, cx_mode)
-        return self._json(200, {"ok": True, "sid": sid, "items": (hist or {}).get("items") or items,
-                                "summary": summary, "recalc": recalc_mode,
-                                "history_id": (hist or {}).get("id"),
-                                "version_group": (hist or {}).get("version_group"),
-                                "version_no": (hist or {}).get("version_no"),
-                                "quality_precheck": {
-                                    "ok": q_check.get("ok"),
-                                    "run_id": q_trace.get("run_id"),
-                                    "created_at": q_trace.get("created_at"),
-                                    "duplicate_count": q_check.get("duplicate_count"),
-                                    "missing": len(q_check.get("missing") or []),
-                                    "missing_count": len(q_check.get("missing") or []),
-                                    "invalid": len(q_check.get("invalid") or []),
-                                    "invalid_count": len(q_check.get("invalid") or []),
-                                    "evidence_missing": len(q_check.get("evidence_missing") or []),
-                                    "evidence_missing_count": len(q_check.get("evidence_missing") or []),
-                                    "checked": q_check.get("checked"),
-                                }})
+        return self._json(200, body)
+
+    def _post_generate_jobs(self, path, raw):
+        """异步生成：轻量校验同步完成后立即 202 返回 job，渲染/落库交给受控后台线程。
+
+        结果写回进度表，前端沿用 /api/generate/progress 轮询即可，避免长时间占用连接。
+        """
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return self._json(400, {"ok": False, "msg": ERR_BAD_JSON})
+        try:
+            body = self._validation_error_body(payload, path)
+        except Exception as e:
+            SLOG.error("api", "validate_internal", path=path, err=str(e))
+            return self._json(500, {"ok": False, **_m("srv.internal_error", "服务器内部错误：{detail}", detail=str(e))})
+        if body is not None:
+            return self._json(400, body)
+        err, ctx = self._generate_context(payload)
+        if err:
+            return err
+        job = ctx["job"]
+        if not job:
+            return self._json(400, {"ok": False, "msg": "缺少任务标识"})
+        _gen_progress_set(job, 12, "已提交，等待生成槽位…")
+        threading.Thread(target=self._generate_job_worker, args=(payload, ctx), daemon=True).start()
+        return self._json(202, {"ok": True, "job": job})
+
+    def _generate_job_worker(self, payload, ctx):
+        """异步生成线程：与同步端点共用 HEAVY_SLOTS，防止连续提交把 Excel/CPU 跑满。"""
+        job = ctx["job"]
+        if not self.HEAVY_SLOTS.acquire(timeout=self.HEAVY_WAIT):
+            _gen_progress_set(job, 100, "生成失败", done=True, error="系统繁忙，请稍后重试")
+            return
+        try:
+            _gen_progress_set(job, 15, "正在生成成品表（填充母版明细）…")
+            result = self._run_generate(payload, ctx)
+            stage = "生成完成（公式缓存后台补算中）" if result["recalc"] == "async" else "生成完成"
+            _gen_progress_set(job, 100, stage, done=True, result=result)
+        except Exception as e:
+            traceback.print_exc()
+            _gen_progress_set(job, 100, "生成失败", done=True, error=str(e))
+        finally:
+            self.HEAVY_SLOTS.release()
 
     @staticmethod
     def _normalize_gen_items(its):
@@ -4093,7 +4259,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 versions = []
         detail["versions"] = versions
-        detail["signoff"] = WORKFLOW.signoff(project_id)
+        detail["signoff"] = WORKFLOW.signoff(project_id, detail)
         detail["short_hash"] = WORKFLOW.short_hash(detail.get("version_hash"))
         return detail
 

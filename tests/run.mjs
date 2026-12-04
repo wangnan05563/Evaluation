@@ -270,6 +270,7 @@ process.on('SIGTERM', async () => { await cleanup(); process.exit(130) })
 // 主体改用顶层 await（S7785：不再用 async IIFE）
 {
   log(`# 核心链路自动化测试（M4/FR-5.2） ${new Date().toLocaleString('zh-CN')}`);
+  fs.mkdirSync(path.join(ROOT, 'logs'), { recursive: true });
   // 开跑前收一次：上一轮记下的钉子户 + 上一轮硬 kill 留下的超龄孤儿
   // （runSuite 超时用 taskkill /F，子进程钩子不会跑，只能靠这道门兜）
   const jan = reclaimStaleTmp();

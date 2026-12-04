@@ -117,5 +117,30 @@ check('内置更新源默认地址为官方 GitHub Release API',
 check('配置接口回显更新源解析结果（来源可诊断）',
       us.get('source') in ('off', 'builtin', 'config', 'env') and 'url' in us, str(us)[:120])
 
+# 7) 异步生成：202 入队 → progress done 带成品结果（前端 02/29 当前走该链路）
+async_job = 's3async'
+req = urllib.request.Request(
+    API + '/api/generate/jobs',
+    data=json.dumps({'items': items, 'method': METHOD, 'title': 'S3-异步冒烟',
+                     'job': async_job, 'hist_items': hist_items}, ensure_ascii=False).encode('utf-8'),
+    headers={'Content-Type': 'application/json'}, method='POST')
+with urllib.request.urlopen(req, timeout=30) as r:
+    sub = json.loads(r.read().decode('utf-8'))
+    sub_status = r.status
+check('异步生成入队返回 202', sub_status == 202 and sub.get('ok') and sub.get('job') == async_job,
+      f"status={sub_status} job={sub.get('job')}")
+prog = None
+deadline = time.time() + 90
+while time.time() < deadline:
+    prog = call('/api/generate/progress?job=' + async_job).get('progress')
+    if prog and (prog.get('done') or prog.get('error')):
+        break
+    time.sleep(0.5)
+res_async = (prog or {}).get('result') or {}
+check('异步生成进度完成且带成品结果',
+      bool((prog or {}).get('done')) and not (prog or {}).get('error')
+      and res_async.get('ok') and bool(res_async.get('history_id')),
+      f"pct={(prog or {}).get('pct')} err={(prog or {}).get('error')} history={res_async.get('history_id')}")
+
 print(f"==== S3 汇总 ==== 失败 {len(fails)}")
 sys.exit(1 if fails else 0)

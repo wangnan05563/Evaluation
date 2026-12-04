@@ -10,6 +10,7 @@
 import json
 import os
 import re
+import tempfile
 import threading
 from datetime import datetime
 
@@ -23,6 +24,7 @@ class RulesStore:
     def __init__(self, path):
         self.path = str(path)
         self._lock = threading.Lock()
+        self._wlock = threading.Lock()   # 串行化落盘；与读锁分开，避免 reload 与 save 互等
         self._rules = []
         self._version = 0
         self._updated = ""
@@ -75,15 +77,26 @@ class RulesStore:
         for r in rules:
             for pat in (r.get('patterns') or []):
                 re.compile(pat)                      # 校验
-        now = datetime.now().isoformat(timespec='seconds')
-        doc = {"schema_ver": SCHEMA_VER, "version": self._version + 1,
-               "updated_at": now, "rules": rules}
-        tmp = self.path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(doc, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path)
-        self.reload()
-        return self.version()
+        # 写操作串行化 + 每次用唯一临时文件：并发保存若共用固定 .tmp，
+        # 会互相覆盖/抢占（Windows 下表现为 WinError 32，上层返回 400）
+        with self._wlock:
+            now = datetime.now().isoformat(timespec='seconds')
+            doc = {"schema_ver": SCHEMA_VER, "version": self._version + 1,
+                   "updated_at": now, "rules": rules}
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or '.',
+                                       prefix=os.path.basename(self.path) + '.', suffix='.tmp')
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    json.dump(doc, f, ensure_ascii=False, indent=1)
+                os.replace(tmp, self.path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)           # 失败时清理，避免残留 .tmp 堆积
+                except OSError:
+                    pass
+                raise
+            self.reload()
+            return self.version()
 
     @staticmethod
     def _scope_texts(rule, d, n):
