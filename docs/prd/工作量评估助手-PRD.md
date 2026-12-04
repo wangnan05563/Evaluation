@@ -21,9 +21,9 @@
 
 - [GitHub 同类产品调研与优化需求（飞书文档）](https://my.feishu.cn/docx/FmgkdEiZUoPAa2xrJMkclM5EnQe)
 - 调研正文 Markdown 源文件：docs/research/20261121-GitHub同类产品调研与优化需求.md
-- 现有概要设计说明：docs/概要设计说明.md
-- 现有前端架构与交互设计：docs/设计-前端架构与交互.md
-- 现有结果页与导出设计：docs/设计-结果页与导出.md
+- 现有概要设计说明：docs/design/概要设计说明.md
+- 现有前端架构与交互设计：docs/design/前端架构与交互设计.md
+- 现有结果页与导出设计：docs/design/结果页与导出设计.md
 - 产品仓库：[Evaluation](https://github.com/wangnan05563/Evaluation)
 
 ### 0.3 术语

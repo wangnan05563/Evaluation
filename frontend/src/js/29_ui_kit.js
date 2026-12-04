@@ -1,6 +1,6 @@
 /* T06172 / REQ-002：核心 UI 组件库（按钮 / 输入 / 弹窗 / 抽屉 / 表格 / 图表）。
    零依赖、原生 DOM；颜色/圆角/字号全部走现有主题变量，因此亮/暗/高对比自动跟随。
-   使用说明见 docs/ui-kit.md。 */
+   使用说明见 docs/design/UI组件库.md。 */
 (function () {
   "use strict";
   var seq = 0;

@@ -11,7 +11,7 @@
  *  为什么它是「缺环境」任务（自动验证的边界）
  *  ------------------------------------------
  *  真要复现「多路同类 Electron 实例并发」在本机被单实例锁 + 共享 shell.log 挡住
- *  （见 docs/设计-数据与运维.md 第 6/7 条与 T04549 互斥锁），所以负载维度必须在
+ *  （见 docs/design/数据与运维设计.md 第 6/7 条与 T04549 互斥锁），所以负载维度必须在
  *  「具备并行交互桌面的 CI」上才能干净出数。本脚本就是那把自动化钥匙：
  *    · 仓内可重复、参数化，本地先跑 idle 基线把 harness 自身验证掉；
  *    · 在并行桌面 CI 上把 --load-cmd 指向 npm test / 多路 smoke，即可一键产出
@@ -25,7 +25,7 @@
  *    「对话框窗口真没了」= DIALOG_AFTER=no，被吞=DIALOG_AFTER=yes，与 T04475 同口径）；
  *  · 每个样本 = 一次全新实例（null 偏好 → 关窗必弹框），点一次即量首按，然后 killTree，
  *    干净隔离，避免单实例锁互相挡（样本之间串行，加载生成器另起）；
- *  · 机器水位读数沿 docs/设计-数据与运维.md 第 6 条口径：spawnSync 调 tasklist
+ *  · 机器水位读数沿 docs/design/数据与运维设计.md 第 6 条口径：spawnSync 调 tasklist
  *    （不经 shell，避开 MSYS 的 /FI 路径转换陷阱），数 node.exe 行，每次在「关前/关后」
  *    各采一次取大者；样本级与汇总级都报 min/中位/max；
  *  · 启动失败的样本记 launch_fail、弹框没出来的记 no_dialog，二者都不算吞按，
@@ -120,7 +120,7 @@ const launcher = makeLauncher({
   waitCdpMs: WAIT_CDP_MS
 })
 
-// 机器水位读数（docs/设计-数据与运维.md 第 6 条口径）：spawnSync 调 tasklist、数 node.exe 行，
+// 机器水位读数（docs/design/数据与运维设计.md 第 6 条口径）：spawnSync 调 tasklist、数 node.exe 行，
 // 不经由 shell 避免 MSYS 把 /FI 当路径转换（那样会假读成「没有匹配任务」）。
 function readNodeCount() {
   const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq node.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8' })
