@@ -25,7 +25,11 @@ const CHROME = process.env.CHROME_PATH || [
 if (!CHROME) throw new Error('未找到 Chrome/Edge；请设置 CHROME_PATH');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'we_pdf_'));
+// 复用固定 profile：审计包需要连续渲染两遍，Chrome 冷启动在 Windows 上约 10~15s/次，
+// 每次新建 profile 会让 30s 验收预算被启动开销吃满（T08052 复验实测 40s+）。
+// 固定 profile 由 AUDIT_LOCK 串行保护；旧目录仍由 audit_package 的清理逻辑回收。
+const tmp = path.join(os.tmpdir(), 'we_pdf_profile');
+fs.mkdirSync(tmp, { recursive: true });
 const chrome = spawn(CHROME, [
   '--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`,
   `--user-data-dir=${path.join(tmp, 'chrome')}`, '--no-first-run', '--no-default-browser-check',

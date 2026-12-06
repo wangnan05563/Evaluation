@@ -486,8 +486,9 @@
       const badge = $('#rbacSsoBadge');
       badge.textContent = s.enabled ? tl('team.sso.on', '已启用') : tl('team.sso.off', '未启用');
       badge.classList.toggle('on', !!s.enabled);
-      setMsg($('#rbacSsoMsg'), tl('team.sso.saved', 'SSO 配置已保存'), 'ok');
+      // loadSso() 会清空提示；先回读配置，再落「已保存」，否则保存成功也看不到任何反馈。
       await this.loadSso();
+      setMsg($('#rbacSsoMsg'), tl('team.sso.saved', 'SSO 配置已保存'), 'ok');
     }
   };
 

@@ -68,8 +68,16 @@ async function fastCalc(){
   if(el){const v=fastResultHTML();if(v!=null)el.innerHTML=v;}   // 即时重算（dyn 注册负责后续语言切换）
 }
 function fastToGb(){  // FE01→FE02 串联：快算结果带入国标造价
-  if(items.length){goStep("result");gbTab("gb");gbRender();}
-  else{gbUfpSrc={kind:"fast",v:window.__fastUfp||0};toast(t("ne.togb_toast"));}}
+  if(items.length){goStep("result");gbTab("gb");gbRender();return;}
+  // 没有明细估算时也要真正跳到结果页国标造价页签，而不是只弹一条 toast：
+  // 否则用户点「按此结果进国标造价」仍停在快算页，看不到带入的 UFP。
+  gbUfpSrc={kind:"fast",v:window.__fastUfp||0};
+  goPage("work");
+  goStep("result");
+  gbTab("gb");
+  gbRender();
+  toast(t("ne.togb_toast"));
+}
 /* FR-2.2/2.7：国标造价页签 */
 function gbTab(which){
   const vr=document.querySelector("#v-result");

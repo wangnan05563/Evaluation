@@ -148,3 +148,6 @@ release-notes-*.md
 /docs/test-reports/
 /docs/**/screenshots/
 /docs/**/*.capture/
+
+# 临时夹具（UI 复验上传用），不入库。
+frontend/__tmp_*

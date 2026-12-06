@@ -4,7 +4,7 @@
   const STATUS_LABEL={draft:"flow.status.draft",review:"flow.status.review",rejected:"flow.status.rejected",signed:"flow.status.signed"};
   const ACTION_LABEL={create:"flow.act.create",new_version:"flow.act.new_version",submit_review:"flow.act.submit",
                       reject:"flow.act.reject",revise:"flow.act.revise",withdraw:"flow.act.withdraw",sign:"flow.act.sign"};
-  let projects=[], selected=null, detail=null, mode="standalone";
+  let projects=[], selected=null, detail=null, mode="standalone", syncRetry=0;
 
   function $flow(id){return document.getElementById(id);}
   function esc(v){return String(v==null?"":v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");}
@@ -63,6 +63,12 @@
       const keep=projects.find(p=>p.project_id===selected)||null;
       if(force&&keep)await flowSelect(keep.project_id,true);
       else if(!detail&&projects.length)await flowSelect(projects[0].project_id,true);
+      // 首次打开时服务端可能正在后台补登记历史版本，列表先返回空；
+      // 一次短暂轮询让项目自动出现，避免用户误以为“没有可签收项目”。
+      if(!projects.length&&syncRetry<5){
+        syncRetry++;
+        setTimeout(()=>{if(document.body.dataset.page==="flow")flowInit();},1500);
+      }else if(projects.length){syncRetry=0;}
     }catch(e){
       if(box)box.innerHTML=`<div class="wf-empty wf-error">${esc(e.message)}</div>`;
     }

@@ -4703,8 +4703,16 @@ async function fastCalc(){
   if(el){const v=fastResultHTML();if(v!=null)el.innerHTML=v;}   // 即时重算（dyn 注册负责后续语言切换）
 }
 function fastToGb(){  // FE01→FE02 串联：快算结果带入国标造价
-  if(items.length){goStep("result");gbTab("gb");gbRender();}
-  else{gbUfpSrc={kind:"fast",v:window.__fastUfp||0};toast(t("ne.togb_toast"));}}
+  if(items.length){goStep("result");gbTab("gb");gbRender();return;}
+  // 没有明细估算时也要真正跳到结果页国标造价页签，而不是只弹一条 toast：
+  // 否则用户点「按此结果进国标造价」仍停在快算页，看不到带入的 UFP。
+  gbUfpSrc={kind:"fast",v:window.__fastUfp||0};
+  goPage("work");
+  goStep("result");
+  gbTab("gb");
+  gbRender();
+  toast(t("ne.togb_toast"));
+}
 /* FR-2.2/2.7：国标造价页签 */
 function gbTab(which){
   const vr=document.querySelector("#v-result");
@@ -9576,7 +9584,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const STATUS_LABEL={draft:"flow.status.draft",review:"flow.status.review",rejected:"flow.status.rejected",signed:"flow.status.signed"};
   const ACTION_LABEL={create:"flow.act.create",new_version:"flow.act.new_version",submit_review:"flow.act.submit",
                       reject:"flow.act.reject",revise:"flow.act.revise",withdraw:"flow.act.withdraw",sign:"flow.act.sign"};
-  let projects=[], selected=null, detail=null, mode="standalone";
+  let projects=[], selected=null, detail=null, mode="standalone", syncRetry=0;
 
   function $flow(id){return document.getElementById(id);}
   function esc(v){return String(v==null?"":v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");}
@@ -9635,6 +9643,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const keep=projects.find(p=>p.project_id===selected)||null;
       if(force&&keep)await flowSelect(keep.project_id,true);
       else if(!detail&&projects.length)await flowSelect(projects[0].project_id,true);
+      // 首次打开时服务端可能正在后台补登记历史版本，列表先返回空；
+      // 一次短暂轮询让项目自动出现，避免用户误以为“没有可签收项目”。
+      if(!projects.length&&syncRetry<5){
+        syncRetry++;
+        setTimeout(()=>{if(document.body.dataset.page==="flow")flowInit();},1500);
+      }else if(projects.length){syncRetry=0;}
     }catch(e){
       if(box)box.innerHTML=`<div class="wf-empty wf-error">${esc(e.message)}</div>`;
     }
@@ -10324,8 +10338,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const badge = $('#rbacSsoBadge');
       badge.textContent = s.enabled ? tl('team.sso.on', '已启用') : tl('team.sso.off', '未启用');
       badge.classList.toggle('on', !!s.enabled);
-      setMsg($('#rbacSsoMsg'), tl('team.sso.saved', 'SSO 配置已保存'), 'ok');
+      // loadSso() 会清空提示；先回读配置，再落「已保存」，否则保存成功也看不到任何反馈。
       await this.loadSso();
+      setMsg($('#rbacSsoMsg'), tl('team.sso.saved', 'SSO 配置已保存'), 'ok');
     }
   };
 
