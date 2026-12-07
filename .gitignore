@@ -151,3 +151,13 @@ release-notes-*.md
 
 # 临时夹具（UI 复验上传用），不入库。
 frontend/__tmp_*
+
+# ---------- Agent 测试运行产物（本机状态，防回流） ----------
+# UI 复验/自动化常把 stdout/stderr 重定向到临时文件；*.log 已在上面忽略，这里补齐其他后缀。
+*.out
+*.err
+# 无头 Chrome / CDP 临时 profile，运行结束即应删除，不入库。
+.chrome-profile/
+chrome-profile*/
+# 本地测试服务、安装器桩与一次性夹具目录。
+/tests/tmp/
