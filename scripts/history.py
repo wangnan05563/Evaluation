@@ -606,22 +606,21 @@ class HistStore:
                 if rep:
                     self._take_pair(a_left, b_left, pairs, j, a_by_id.get(rep))
 
+    def _pairing_key(self, item, idx):
+        """配对键：稳定键缺失时退化为序号标记（永不落空）。"""
+        k = self._item_key(item)
+        if not k[0] and not k[1]:
+            return (SEQ_MARK_FMT % item.get("seq", idx), "")
+        return k
+
     def _pair_by_key(self, a_items, b_items, a_left, b_left, pairs):
         a_by_key = {}
         for i in a_left:
-            it = a_items[i]
-            k = self._item_key(it)
-            if not k[0] and not k[1]:
-                k = (SEQ_MARK_FMT % it.get("seq", i), "")
-            a_by_key.setdefault(k, []).append(i)
+            a_by_key.setdefault(self._pairing_key(a_items[i], i), []).append(i)
         for j in range(len(b_items)):
             if j not in b_left:
                 continue
-            it = b_items[j]
-            k = self._item_key(it)
-            if not k[0] and not k[1]:
-                k = (SEQ_MARK_FMT % it.get("seq", j), "")
-            bucket = a_by_key.get(k) or []
+            bucket = a_by_key.get(self._pairing_key(b_items[j], j)) or []
             while bucket:
                 candidate = bucket.pop(0)
                 if self._take_pair(a_left, b_left, pairs, j, candidate):

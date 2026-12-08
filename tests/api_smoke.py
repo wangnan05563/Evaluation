@@ -15,6 +15,7 @@ CX_DEFAULT = '中'   # 补默认复杂度
 EP_GENERATE = '/api/generate'   # T01501(S1192)：接口路径原内联 3 处
 TITLE = 'S3-API冒烟'
 DOCX = 'data/testdocs/t00928_req.docx'
+JSON_HEADERS = {'Content-Type': 'application/json'}   # S1192：原内联 3 处
 fails = []
 check = lambda n, ok, d='': (print(f"  {'PASS' if ok else 'FAIL'}  {n} {d}"), None if ok else fails.append(n))
 
@@ -22,7 +23,7 @@ check = lambda n, ok, d='': (print(f"  {'PASS' if ok else 'FAIL'}  {n} {d}"), No
 def call(path, payload=None, method=None):
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode('utf-8')
     req = urllib.request.Request(API + path, data=data, method=method or ('POST' if data else 'GET'),
-                                 headers={'Content-Type': 'application/json'})
+                                 headers=JSON_HEADERS)
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read().decode('utf-8'))
 
@@ -101,7 +102,7 @@ check('删除生效', dl.get('ok') is True)
 # 5) 规则保存链路（坏正则 400）
 req = urllib.request.Request(API + '/api/rules/save', data=json.dumps(
     {'rules': [{'id': 'X', 'patterns': ['(['], 'scope': 'desc', 'type': 'EI', 'priority': 1, 'enabled': True}]}).encode(),
-    headers={'Content-Type': 'application/json'}, method='POST')
+    headers=JSON_HEADERS, method='POST')
 try:
     json.load(urllib.request.urlopen(req, timeout=30))
     check('坏正则保存被拒', False, '未返回 400')
@@ -123,7 +124,7 @@ req = urllib.request.Request(
     API + '/api/generate/jobs',
     data=json.dumps({'items': items, 'method': METHOD, 'title': 'S3-异步冒烟',
                      'job': async_job, 'hist_items': hist_items}, ensure_ascii=False).encode('utf-8'),
-    headers={'Content-Type': 'application/json'}, method='POST')
+    headers=JSON_HEADERS, method='POST')
 with urllib.request.urlopen(req, timeout=30) as r:
     sub = json.loads(r.read().decode('utf-8'))
     sub_status = r.status

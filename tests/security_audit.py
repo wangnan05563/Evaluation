@@ -18,6 +18,7 @@ import secret_store  # noqa: E402
 
 # 重复字面量统一为模块常量（SonarQube python:S1192）
 UNREACHABLE_BASE_URL = 'http://127.0.0.1:1/v1'
+OK_XLSX = 'ok.xlsx'   # S1192：下载越权用例白名单文件名，原内联 3 处
 
 
 def scan_plaintext_secrets():
@@ -119,15 +120,15 @@ def test_outdir_download_guard(server, report):
     """下载参数只接受 OUTDIR 下的 .xlsx 基名；绝对路径/目录穿越/异后缀必须拒绝。"""
     root = Path(server.OUTDIR)
     root.mkdir(parents=True, exist_ok=True)
-    good = root / "ok.xlsx"
+    good = root / OK_XLSX
     good.write_bytes(b"xlsx")
     outside = root.parent / "outside.xlsx"
     outside.write_bytes(b"secret")
-    assert server._safe_outdir_file("ok.xlsx") == good.resolve()
+    assert server._safe_outdir_file(OK_XLSX) == good.resolve()
     for bad in ("../outside.xlsx", r"..\outside.xlsx", str(outside), "sub/ok.xlsx",
                 r"sub\ok.xlsx", "ok.txt", ""):
         assert server._safe_outdir_file(bad) is None, bad
-    report["download_traversal_guard"] = {"pass": True, "allowed": "ok.xlsx",
+    report["download_traversal_guard"] = {"pass": True, "allowed": OK_XLSX,
                                           "rejected": ["../outside.xlsx", "absolute", "subdir", "non-xlsx", "empty"]}
     return server
 

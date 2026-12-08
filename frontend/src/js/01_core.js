@@ -822,7 +822,8 @@ function providerLabel(k,fallback){
 function renderProviderOptions(){
   const sel=$("#providerSel");
   if(!sel)return;
-  const cur=sel.value || (typeof llmCfg!=="undefined" && llmCfg.provider) || "";
+  // llmCfg 在配置未加载完成时为 null：先判空再取 provider，否则语言切换重渲染会抛 null 解引用
+  const cur=sel.value || (llmCfg && llmCfg.provider) || "";
   sel.innerHTML=Object.entries(providers).map(([k,v])=>`<option value="${k}">${providerLabel(k,v.label)}</option>`).join("");
   if(cur && Array.from(sel.options).some(o=>o.value===cur))sel.value=cur;
 }

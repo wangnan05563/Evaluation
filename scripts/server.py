@@ -818,6 +818,7 @@ API_RBAC_SSO_CONFIG = '/api/rbac/sso-config'
 API_RBAC_USERS = '/api/rbac/users'
 API_RECOGNIZE = '/api/recognize'
 API_RULES = '/api/rules'
+API_WORKFLOW_SIGNOFF = '/api/workflow/signoff-package'   # S1192：原内联 3 处
 CODE_FILE_MISSING = 'srv.file_missing'
 CODE_PROJECT_NOT_FOUND = 'pert.srv_no_proj'
 CODE_PROJECT_REQUIRED = 'pert.srv_need_proj'
@@ -2451,7 +2452,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if query:
                 object_id = (parse_qs(query).get("project_id") or [""])[0]
-            if raw and path in ("/api/workflow/transition", "/api/workflow/signoff-package"):
+            if raw and path in ("/api/workflow/transition", API_WORKFLOW_SIGNOFF):
                 body = json.loads(raw.decode("utf-8")) if raw else {}
                 object_id = str(body.get("project_id") or object_id)
                 action = str(body.get("action") or "")
@@ -3374,7 +3375,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/eval/run": "_post_eval_run",
         "/api/eval/precheck": "_post_eval_precheck",
         "/api/workflow/transition": "_post_workflow_transition",
-        "/api/workflow/signoff-package": "_post_workflow_signoff_package",
+        API_WORKFLOW_SIGNOFF: "_post_workflow_signoff_package",
         "/api/pickdir": "_post_pickdir",
         "/api/config/test": "_post_config_test",
         API_GENERATE: "_post_generate",
@@ -3430,7 +3431,7 @@ class Handler(BaseHTTPRequestHandler):
     # 重任务闸门：识别/生成/审计/签收/pert 生成单次可达数秒到数十秒，并发放开会让
     # 线程与 CPU 无上限堆积；最多 2 个并行，其余排队，超时快速返回 503 而不是拖垮服务。
     HEAVY_PATHS = {API_RECOGNIZE, API_GENERATE, "/api/audit/package",
-                   "/api/workflow/signoff-package", "/api/pert/generate"}
+                   API_WORKFLOW_SIGNOFF, "/api/pert/generate"}
     HEAVY_SLOTS = threading.BoundedSemaphore(2)
     HEAVY_WAIT = 30.0
 
